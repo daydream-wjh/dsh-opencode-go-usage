@@ -144,9 +144,9 @@ test('a collapsed reading renders the summary only, with no detail rows', () => 
 })
 
 test('a failed reading surfaces its message in place of the numbers', () => {
-  const module = load((name) => fakeReact([{ ok: false, code: 'auth', message: 'OPENCODE_GO_API_KEY 无效或已失效' }, 'ready', false, 0]))
+  const module = load((name) => fakeReact([{ ok: false, code: 'auth', message: 'OpenCode Go 的 API Key 无效或已失效' }, 'ready', false, 0]))
   const tree = module.OpenCodeGoUsage()
-  assert.match(textOf(tree), /OPENCODE_GO_API_KEY 无效或已失效/)
+  assert.match(textOf(tree), /OpenCode Go 的 API Key 无效或已失效/)
   assert.equal(findAll(tree, (node) => node.props['data-opencode-go-window'] !== undefined).length, 0)
 })
 

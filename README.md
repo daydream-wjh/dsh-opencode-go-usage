@@ -28,7 +28,7 @@
 | 滚动窗口 / 本周 / 本月 | 百分比、进度条、`x 天 y 小时后重置`（悬停看具体时刻） |
 | 页脚 | 提供方上报的 `status`（正常 / 接近上限 / 已用尽…）、上次读数时间 |
 
-未配置 `OPENCODE_GO_API_KEY` 时只显示一行灰字提示，不占位；读取失败（网络、上游 5xx）
+未找到 Key 时只显示一行灰字提示（并列出试过的凭据名），不占位；读取失败（网络、上游 5xx）
 显示错误原因，下一次轮询自动重试。
 
 ### 新对话页
@@ -60,7 +60,7 @@
 
 | 半边 | 文件 | 职责 |
 |---|---|---|
-| 宿主 | `lib/index.js` | 从 `ctx.credentials` 解析 `OPENCODE_GO_API_KEY`，请求上游用量接口，归一化成三窗口，缓存 20 秒，注册 `GET /opencode-go/usage` |
+| 宿主 | `lib/index.js` | 从 `ctx.credentials` 依次解析 `OPENCODE_API_KEY` / `OPENCODE_GO_API_KEY`，请求上游用量接口，归一化成三窗口，缓存 20 秒，注册 `GET /opencode-go/usage` |
 | 客户端 | `lib/client.js` | 只读宿主路由并渲染；不碰 Key，不跨域请求 opencode.ai |
 
 上游用量接口要账号 Key，而 Key 只存在于 `.credentials.yaml`，浏览器脚本里不该出现。
@@ -69,10 +69,11 @@
 路由契约：
 
 ```
-GET /opencode-go/usage            → { ok: true, windows: { rolling, weekly, monthly }, fetchedAt }
+GET /opencode-go/usage            → { ok: true, windows: { rolling, weekly, monthly }, ref, fetchedAt }
 GET /opencode-go/usage?force=1    → 同上，跳过缓存
 命中缓存                          → 上一次的载荷 + { cached: true }（只需知道读数没变，不带新的 fetchedAt）
-未配置 Key                        → { ok: false, code: "no-key", message }
+GET /opencode-go/usage?ref=NAME   → 优先用指定凭据槽（白名单内），读不到再回退
+未找到 Key                        → { ok: false, code: "no-key", message, refs }
 Key 失效                          → { ok: false, code: "auth", message }
 上游失败 / 超时 / 结构不认识      → { ok: false, code: "upstream" | "timeout" | "network" | "payload", message }
 ```
@@ -98,16 +99,19 @@ Key 失效                          → { ok: false, code: "auth", message }
 在 [OpenCode Console](https://opencode.ai/console) 订阅 Go / Go Plus 并复制 API Key，然后写进 DSH 的凭据存储：
 
 ```sh
-# 凭据名固定为 OPENCODE_GO_API_KEY
+# 认这两个凭据名，按顺序解析：
+#   1. OPENCODE_API_KEY      —— dsh-opencode-go 0.4.0 与 pi-ai opencode-go 路由的默认名
+#   2. OPENCODE_GO_API_KEY   —— 早期版本写入的旧名（仍然兼容）
 # 用 DSH 的凭据命令写入，或直接编辑 ~/.dsh/.credentials.yaml
 ```
 
-解析顺序是**先凭据库、后启动环境**：宿主先用 `ctx.get('credentials').resolve('OPENCODE_GO_API_KEY')`，
-取不到再退回 `ctx.get('launchEnvironment').get('OPENCODE_GO_API_KEY')`。
-所以不想动 `.credentials.yaml` 的话，在启动 DSH 之前 `export OPENCODE_GO_API_KEY=...` 同样有效
+解析顺序是**逐个 ref、先凭据库后启动环境**：宿主对 `OPENCODE_API_KEY`、`OPENCODE_GO_API_KEY`
+依次先问 `ctx.get('credentials').resolve(ref)`，都取不到再问 `ctx.get('launchEnvironment').get(ref)`。
+所以不想动 `.credentials.yaml` 的话，在启动 DSH 之前 `export OPENCODE_API_KEY=...`（或旧名）同样有效
 （桌面版从 Dock 启动时拿不到 shell 的 export，这种情况还是写凭据库）。
 
-本插件只读 `OPENCODE_GO_API_KEY`，不读写你的 OpenCode 配置文件。
+本插件只读上面两个凭据名，不读写你的 OpenCode 配置文件。多账号场景可以在路由上带
+`?ref=DSH_OPENCODE_GO_ACCOUNT_xxx` 指定槽位（白名单校验，读不到会回退到默认名）。
 
 ### 2. 放进 profile 的本地插件目录
 
@@ -136,8 +140,9 @@ HMR 会自动重组，不用重启 DSH。客户端半边通过 `package.json` �
 
 ![装好后的收起状态](docs/before-install.png)
 
-如果那里只有一句灰色「OpenCode Go 限额 · 未配置 OPENCODE_GO_API_KEY」，说明第 3 步已生效、
-只是第 1 步的 Key 还没写进去——这时点 `⟳` 也读不出来，回去把 Key 补上即可。
+如果那里只有一句灰色「OpenCode Go 限额 · 未找到 OpenCode Go 的 API Key（已尝试
+OPENCODE_API_KEY / OPENCODE_GO_API_KEY）」，说明第 3 步已生效、只是第 1 步的 Key 还没写进去——
+这时点 `⟳` 也读不出来，回去把 Key 补上即可。
 
 ### 卸载
 

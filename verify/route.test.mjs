@@ -48,8 +48,14 @@ function fakeResponse() {
   }
 }
 
-/** A fake Cordis context with the services the route reads. */
-function fakeContext({ key = 'oc_test_key', rejection, fetchImpl } = {}) {
+/**
+ * A fake Cordis context with the services the route reads.
+ *
+ * `keys` maps a credentials ref to a value; the route asks by name, so a test
+ * can hold one slot, the other, or both. Passing `key` instead answers that
+ * value for every ref asked for.
+ */
+function fakeContext({ key = 'oc_test_key', keys, rejection, fetchImpl } = {}) {
   const routes = []
   const ctx = {
     connection: {
@@ -63,8 +69,17 @@ function fakeContext({ key = 'oc_test_key', rejection, fetchImpl } = {}) {
     },
     get(name) {
       if (name === 'credentials') {
+        const asked = []
         return {
-          resolve: async () => (key === null ? undefined : { value: key }),
+          resolve: async (ref) => {
+            asked.push(ref)
+            if (keys !== undefined) {
+              const value = keys[ref]
+              return typeof value === 'string' ? { value } : undefined
+            }
+            return key === null ? undefined : { value: key }
+          },
+          asked,
         }
       }
       return undefined
@@ -150,6 +165,101 @@ test('a missing key is a reading, not an error', async () => {
   assert.equal(res.statusCode, 200)
   assert.equal(body.ok, false)
   assert.equal(body.code, 'no-key')
+})
+
+test('the current credential name answers the reading', async () => {
+  const { impl } = stubFetch()
+  const original = globalThis.fetch
+  globalThis.fetch = impl
+  try {
+    // The provider rename: dsh-opencode-go 0.4.0 stores the account key as
+    // OPENCODE_API_KEY, while the readout was written against the old name.
+    const { ctx, routes } = fakeContext({ keys: { OPENCODE_API_KEY: 'oc_new' } })
+    apply(ctx)
+    const { body } = await request(ctx, routes)
+    assert.equal(body.ok, true)
+    assert.equal(body.ref, 'OPENCODE_API_KEY')
+    assert.equal(body.windows.weekly.percent, 1)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('the older credential name still resolves, and is named in the reading', async () => {
+  const { impl } = stubFetch()
+  const original = globalThis.fetch
+  globalThis.fetch = impl
+  try {
+    const { ctx, routes } = fakeContext({ keys: { OPENCODE_GO_API_KEY: 'oc_old' } })
+    apply(ctx)
+    const { body } = await request(ctx, routes)
+    assert.equal(body.ok, true)
+    assert.equal(body.ref, 'OPENCODE_GO_API_KEY')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('an explicit ref reorders the candidates and never dead-ends', async () => {
+  const { impl, calls } = stubFetch()
+  const original = globalThis.fetch
+  globalThis.fetch = impl
+  try {
+    // A named slot that holds a key is used first.
+    const { ctx, routes } = fakeContext({
+      keys: { OPENCODE_API_KEY: 'oc_default', DSH_OPENCODE_GO_ACCOUNT_B: 'oc_second' },
+    })
+    apply(ctx)
+    const named = await request(ctx, routes, { url: '/opencode-go/usage?ref=DSH_OPENCODE_GO_ACCOUNT_B' })
+    assert.equal(named.body.ref, 'DSH_OPENCODE_GO_ACCOUNT_B')
+    assert.equal(calls.at(-1).init.headers.authorization, 'Bearer oc_second')
+
+    // A named slot that holds nothing falls back instead of blanking the row.
+    const empty = await request(ctx, routes, { url: '/opencode-go/usage?ref=DSH_OPENCODE_GO_ACCOUNT_MISSING&force=1' })
+    assert.equal(empty.body.ok, true)
+    assert.equal(empty.body.ref, 'OPENCODE_API_KEY')
+
+    // A ref outside the allowlist is ignored: the route cannot be used to
+    // resolve arbitrary credentials entries.
+    const refused = await request(ctx, routes, { url: '/opencode-go/usage?ref=DEEPSEEK_API_KEY&force=1' })
+    assert.equal(refused.body.ref, 'OPENCODE_API_KEY')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('the cache is keyed by the ref set, so a named slot is never served another slot\'s reading', async () => {
+  const { impl, calls } = stubFetch()
+  const original = globalThis.fetch
+  globalThis.fetch = impl
+  try {
+    const { ctx, routes } = fakeContext({
+      keys: { OPENCODE_API_KEY: 'oc_default', DSH_OPENCODE_GO_ACCOUNT_B: 'oc_second' },
+    })
+    apply(ctx)
+    const first = await request(ctx, routes)
+    assert.equal(first.body.cached, undefined)
+    const second = await request(ctx, routes)
+    assert.equal(second.body.cached, true)
+    assert.equal(calls.length, 1)
+
+    const other = await request(ctx, routes, { url: '/opencode-go/usage?ref=DSH_OPENCODE_GO_ACCOUNT_B' })
+    assert.equal(other.body.cached, undefined)
+    assert.equal(other.body.ref, 'DSH_OPENCODE_GO_ACCOUNT_B')
+    assert.equal(calls.length, 2)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('a keyless install names the refs that were tried', async () => {
+  const { ctx, routes } = fakeContext({ key: null })
+  apply(ctx)
+  const { body } = await request(ctx, routes)
+  assert.equal(body.code, 'no-key')
+  assert.deepEqual(body.refs, ['OPENCODE_API_KEY', 'OPENCODE_GO_API_KEY'])
+  assert.match(body.message, /OPENCODE_API_KEY/)
+  assert.match(body.message, /OPENCODE_GO_API_KEY/)
 })
 
 test('the trust fence and method guard answer before any upstream read', async () => {
