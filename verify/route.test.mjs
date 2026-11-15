@@ -57,6 +57,36 @@ function fakeResponse() {
  */
 function fakeContext({ key = 'oc_test_key', keys, rejection, fetchImpl } = {}) {
   const routes = []
+  const asked = []
+  /** A stand-in for the credentials store: values in memory, `describe` never returns them. */
+  const store = new Map(keys === undefined ? [] : Object.entries(keys))
+  const credentials = {
+    asked,
+    store,
+    async resolve(ref) {
+      asked.push(ref)
+      if (keys === undefined) return key === null ? undefined : { value: key, source: 'file' }
+      const value = store.get(ref)
+      return typeof value === 'string' && value !== '' ? { value, source: 'file' } : undefined
+    },
+    async describe(ref) {
+      if (keys === undefined) {
+        return key === null
+          ? { configured: false, writable: true }
+          : { configured: true, source: 'file', writable: true, masked: `oc_…${String(key).slice(-4)}` }
+      }
+      const value = store.get(ref)
+      if (typeof value !== 'string' || value === '') return { configured: false, writable: true }
+      return { configured: true, source: 'file', writable: true, masked: `oc_…${value.slice(-4)}` }
+    },
+    async set(ref, value) {
+      if (typeof value !== 'string' || value === '') throw new Error('an empty value cannot be stored')
+      store.set(ref, value)
+    },
+    async unset(ref) {
+      store.delete(ref)
+    },
+  }
   const ctx = {
     connection: {
       requestRejection: () => rejection,
@@ -68,34 +98,57 @@ function fakeContext({ key = 'oc_test_key', keys, rejection, fetchImpl } = {}) {
       },
     },
     get(name) {
-      if (name === 'credentials') {
-        const asked = []
-        return {
-          resolve: async (ref) => {
-            asked.push(ref)
-            if (keys !== undefined) {
-              const value = keys[ref]
-              return typeof value === 'string' ? { value } : undefined
-            }
-            return key === null ? undefined : { value: key }
-          },
-          asked,
-        }
-      }
+      if (name === 'credentials') return credentials
       return undefined
     },
     effect(fn) {
       return fn()
     },
   }
-  return { ctx, routes, fetchImpl }
+  return { ctx, routes, fetchImpl, credentials }
 }
 
-/** Run one request through the registered route. */
-async function request(ctx, routes, { method = 'GET', url = '/opencode-go/usage' } = {}) {
+/** The route registered for one path — the plugin registers more than one now. */
+function routeFor(routes, path) {
+  const route = routes.find((candidate) => candidate.path === path)
+  assert.ok(route, `no route registered for ${path}`)
+  return route
+}
+
+/** Run one request through the route registered for that path. */
+async function request(ctx, routes, { method = 'GET', url = '/opencode-go/usage', body } = {}) {
   const res = fakeResponse()
-  await routes[0].handler({ method, url }, res)
+  const route = routeFor(routes, url.split('?')[0])
+  await route.handler(fakeRequest({ method, url, body }), res)
   return { res, body: res.body === '' ? null : JSON.parse(res.body) }
+}
+
+/**
+ * A fake `http.IncomingMessage` carrying an optional JSON body.
+ *
+ * The key route reads the body itself (`data`/`end` events) rather than
+ * trusting a framework parser, so the harness has to emit the same events.
+ */
+function fakeRequest({ method, url, body }) {
+  const listeners = new Map()
+  const request = {
+    method,
+    url,
+    headers: {},
+    on(event, listener) {
+      listeners.set(event, listener)
+      return request
+    },
+    destroy() {},
+  }
+  queueMicrotask(() => {
+    if (body !== undefined) {
+      request.headers['content-length'] = String(Buffer.byteLength(body))
+      listeners.get('data')?.(Buffer.from(body, 'utf8'))
+    }
+    listeners.get('end')?.()
+  })
+  return request
 }
 
 test('normalizeUsage keeps the three known windows and drops junk', () => {
@@ -135,9 +188,9 @@ test('the route answers a reading, caches it, and honours force=1', async () => 
   try {
     const { ctx, routes } = fakeContext()
     apply(ctx)
-    assert.equal(routes.length, 1)
-    assert.equal(routes[0].kind, 'exact')
-    assert.equal(routes[0].path, '/opencode-go/usage')
+    assert.equal(routes.length, 2, 'a reading route and the key route')
+    assert.equal(routeFor(routes, '/opencode-go/usage').kind, 'exact')
+    assert.equal(routeFor(routes, '/opencode-go/key').kind, 'exact')
 
     const first = await request(ctx, routes)
     assert.equal(first.res.statusCode, 200)
@@ -282,4 +335,146 @@ test('the trust fence and method guard answer before any upstream read', async (
   } finally {
     globalThis.fetch = original
   }
+})
+
+/* ------------------------------------------------------------------ *
+ * The key page's route: status, write, clear
+ * ------------------------------------------------------------------ */
+
+test('the key route reports which refs hold a key, and never a value', async () => {
+  const { ctx, routes } = fakeContext({ keys: { OPENCODE_API_KEY: 'oc_existing_1234' } })
+  apply(ctx)
+  const { res, body } = await request(ctx, routes, { url: '/opencode-go/key' })
+  assert.equal(res.statusCode, 200)
+  assert.equal(body.ok, true)
+  assert.equal(body.configured, true)
+  assert.equal(body.ref, 'OPENCODE_API_KEY')
+  const first = body.entries.find((entry) => entry.ref === 'OPENCODE_API_KEY')
+  assert.equal(first.configured, true)
+  assert.equal(first.source, 'file')
+  assert.equal(first.writable, true)
+  assert.ok(!JSON.stringify(body).includes('oc_existing_1234'), 'the status answer must not carry the value')
+})
+
+test('a posted key is stored and the reading cache is dropped', async () => {
+  const { impl, calls } = stubFetch()
+  const original = globalThis.fetch
+  globalThis.fetch = impl
+  try {
+    const { ctx, routes, credentials } = fakeContext({ keys: { OPENCODE_GO_API_KEY: 'oc_old' } })
+    apply(ctx)
+    // Prime the reading cache with the old key.
+    await request(ctx, routes, { url: '/opencode-go/usage' })
+    assert.equal(calls.length, 1)
+
+    const saved = await request(ctx, routes, {
+      method: 'POST',
+      url: '/opencode-go/key',
+      body: JSON.stringify({ key: 'oc_new_key_9876' }),
+    })
+    assert.equal(saved.body.ok, true)
+    assert.equal(saved.body.saved, true)
+    assert.equal(credentials.store.get('OPENCODE_API_KEY'), 'oc_new_key_9876')
+    assert.equal(saved.body.configured, true)
+    assert.ok(!JSON.stringify(saved.body).includes('oc_new_key_9876'))
+
+    // The next read must go upstream again rather than serve the pre-change reading.
+    await request(ctx, routes, { url: '/opencode-go/usage' })
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].init.headers.authorization, 'Bearer oc_new_key_9876')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('the key route refuses a blank key and a key with whitespace', async () => {
+  const { ctx, routes, credentials } = fakeContext({ keys: {} })
+  apply(ctx)
+
+  const blank = await request(ctx, routes, { method: 'POST', url: '/opencode-go/key', body: JSON.stringify({ key: '   ' }) })
+  assert.equal(blank.body.ok, false)
+  assert.equal(blank.body.code, 'empty')
+
+  const spaced = await request(ctx, routes, { method: 'POST', url: '/opencode-go/key', body: JSON.stringify({ key: 'oc_a b' }) })
+  assert.equal(spaced.body.ok, false)
+  assert.equal(spaced.body.code, 'shape')
+
+  assert.equal(credentials.store.size, 0, 'a refused key stores nothing')
+})
+
+test('a ref outside the allowlist falls back to the default slot instead of writing elsewhere', async () => {
+  const { ctx, routes, credentials } = fakeContext({ keys: { DEEPSEEK_API_KEY: 'sk-deepseek' } })
+  apply(ctx)
+  const saved = await request(ctx, routes, {
+    method: 'POST',
+    url: '/opencode-go/key?ref=DEEPSEEK_API_KEY',
+    body: JSON.stringify({ key: 'oc_allowed' }),
+  })
+  assert.equal(saved.body.ref, 'OPENCODE_API_KEY')
+  assert.equal(credentials.store.get('OPENCODE_API_KEY'), 'oc_allowed')
+  assert.equal(credentials.store.get('DEEPSEEK_API_KEY'), 'sk-deepseek', 'the unrelated entry is untouched')
+})
+
+test('a named account slot is written when it passes the allowlist', async () => {
+  const { ctx, routes, credentials } = fakeContext({ keys: {} })
+  apply(ctx)
+  const saved = await request(ctx, routes, {
+    method: 'POST',
+    url: '/opencode-go/key?ref=DSH_OPENCODE_GO_ACCOUNT_B',
+    body: JSON.stringify({ key: 'oc_second_slot' }),
+  })
+  assert.equal(saved.body.ok, true)
+  assert.equal(saved.body.ref, 'DSH_OPENCODE_GO_ACCOUNT_B')
+  assert.equal(credentials.store.get('DSH_OPENCODE_GO_ACCOUNT_B'), 'oc_second_slot')
+})
+
+test('DELETE clears the stored key and says so', async () => {
+  const { ctx, routes, credentials } = fakeContext({ keys: { OPENCODE_API_KEY: 'oc_gone' } })
+  apply(ctx)
+  const { body } = await request(ctx, routes, { method: 'DELETE', url: '/opencode-go/key' })
+  assert.equal(body.ok, true)
+  assert.equal(body.cleared, true)
+  assert.equal(body.configured, false)
+  assert.equal(credentials.store.has('OPENCODE_API_KEY'), false)
+})
+
+test('a body past the size ceiling is refused before it is stored', async () => {
+  const { ctx, routes, credentials } = fakeContext({ keys: {} })
+  apply(ctx)
+  const { body } = await request(ctx, routes, {
+    method: 'POST',
+    url: '/opencode-go/key',
+    body: JSON.stringify({ key: 'x'.repeat(9000) }),
+  })
+  assert.equal(body.ok, false)
+  assert.equal(body.code, 'body')
+  assert.equal(credentials.store.size, 0)
+})
+
+test('a profile without a credentials store says so instead of pretending', async () => {
+  const routes = []
+  const ctx = {
+    connection: { requestRejection: () => undefined },
+    webServer: { register: (route) => (routes.push(route), () => {}) },
+    get: () => undefined,
+    effect: (fn) => fn(),
+  }
+  apply(ctx)
+  const { body } = await request(ctx, routes, { method: 'POST', url: '/opencode-go/key', body: JSON.stringify({ key: 'oc_x' }) })
+  assert.equal(body.ok, false)
+  assert.equal(body.code, 'no-store')
+})
+
+test('the key route answers the trust fence and the method guard first', async () => {
+  const blocked = fakeContext({ rejection: 401, keys: {} })
+  apply(blocked.ctx)
+  const denied = await request(blocked.ctx, blocked.routes, { method: 'POST', url: '/opencode-go/key', body: JSON.stringify({ key: 'oc_x' }) })
+  assert.equal(denied.res.statusCode, 401)
+  assert.equal(blocked.credentials.store.size, 0, 'an unauthenticated write stores nothing')
+
+  const guarded = fakeContext({ keys: {} })
+  apply(guarded.ctx)
+  const wrong = await request(guarded.ctx, guarded.routes, { method: 'PUT', url: '/opencode-go/key' })
+  assert.equal(wrong.res.statusCode, 405)
+  assert.equal(wrong.res.headers.allow, 'GET, HEAD, POST, DELETE')
 })

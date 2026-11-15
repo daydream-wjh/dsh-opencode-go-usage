@@ -186,3 +186,81 @@ test('parseReading drops unnamed windows and unparsable resets', () => {
   assert.equal(parsed.windows[0].resetsAt, null)
   assert.equal(module.parseReading({ ok: true, windows: {} }).ok, false)
 })
+
+/* ------------------------------------------------------------------ *
+ * The settings page: the API key
+ * ------------------------------------------------------------------ */
+
+/** A key-route status body, as the host half answers it. */
+function keyStatus({ configured = true, masked = 'oc_…1234', source = 'file' } = {}) {
+  return {
+    ok: true,
+    ref: 'OPENCODE_API_KEY',
+    refs: ['OPENCODE_API_KEY', 'OPENCODE_GO_API_KEY'],
+    entries: [
+      { ref: 'OPENCODE_API_KEY', known: true, configured, source: configured ? source : null, masked: configured ? masked : null, writable: true },
+      { ref: 'OPENCODE_GO_API_KEY', known: true, configured: false, source: null, masked: null, writable: true },
+    ],
+    configured,
+  }
+}
+
+test('the plugin registers the readout and the key page in their own slots', () => {
+  const module = load((name) => fakeReact([]))
+  const injected = []
+  const registered = []
+  const ctx = {
+    get(name) {
+      if (name !== 'slots') return undefined
+      return {
+        inject(slot, factory) {
+          injected.push(slot)
+          return factory()
+        },
+        register(options, component) {
+          registered.push({ slot: options.name, id: options.id, component })
+          return () => {}
+        },
+      }
+    },
+  }
+  module.apply(ctx)
+  assert.deepEqual(injected, ['conversation.input.dock', 'settings.section'])
+  assert.deepEqual(registered.map((row) => row.id), ['opencode-go-usage', 'opencode-go-key'])
+  assert.equal(registered[1].component, module.OpenCodeGoKeyPage)
+})
+
+test('a configured key renders its mask, its source, and a clear action', () => {
+  const module = load((name) => fakeReact([keyStatus(), 'ready', '', null]))
+  const tree = module.OpenCodeGoKeyPage()
+  const text = textOf(tree)
+  assert.equal(tree.props['data-dsh-opencode-go-key-page'], 'true')
+  assert.match(text, /已配置/)
+  assert.match(text, /oc_…1234/)
+  assert.match(text, /凭据库/)
+  // The value itself never comes back from the host, so nothing may print it.
+  assert.match(text, /清除/)
+  const input = findAll(tree, (node) => node.type === 'input')[0]
+  assert.equal(input.props.type, 'password')
+  assert.equal(input.props.value, '')
+})
+
+test('a missing key renders the empty state without a clear action', () => {
+  const module = load((name) => fakeReact([keyStatus({ configured: false }), 'ready', '', null]))
+  const text = textOf(module.OpenCodeGoKeyPage())
+  assert.match(text, /未配置/)
+  assert.doesNotMatch(text, /清除/)
+  assert.match(text, /保存/)
+})
+
+test('a refused save shows the host message', () => {
+  const module = load((name) => fakeReact([keyStatus({ configured: false }), 'ready', 'oc_x', { tone: 'danger', text: 'Key 不能为空' }]))
+  const text = textOf(module.OpenCodeGoKeyPage())
+  assert.match(text, /Key 不能为空/)
+})
+
+test('a profile without a credentials store says so', () => {
+  const module = load((name) => fakeReact([{ ok: false, code: 'no-store', message: '没有凭据存储' }, 'ready', '', { tone: 'warn', text: '这个 profile 没有凭据存储，Key 无法保存。' }]))
+  const text = textOf(module.OpenCodeGoKeyPage())
+  assert.match(text, /没有凭据存储/)
+})

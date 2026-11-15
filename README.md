@@ -96,7 +96,17 @@ Key 失效                          → { ok: false, code: "auth", message }
 
 ### 1. 准备 OpenCode Go 的 Key
 
-在 [OpenCode Console](https://opencode.ai/console) 订阅 Go / Go Plus 并复制 API Key，然后写进 DSH 的凭据存储：
+两种方式，二选一。
+
+**界面里填**（推荐）：装好插件后打开 **设置 → OpenCode Go**，把 Key 粘进去点「保存」。
+页面会立刻显示「已配置 + 掩码 + 来源」，输入框随即清空；输入框上方那一行额度读数会马上
+用新 Key 重读，不用等下一次轮询。同一个页面上的「清除」会删掉凭据库里的这一条，
+之后如果导出过环境变量，会回退到环境变量。
+
+Key 只会离开浏览器一次（你点保存那一刻），返回页面的永远只有 `{configured, source, masked}`：
+宿主用 `credentials.describe()` 回答状态，任何路由、任何响应都不含 Key 本体。
+
+**命令行/文件里填**：也可以直接写进 DSH 的凭据存储：
 
 ```sh
 # 认这两个凭据名，按顺序解析：
@@ -105,7 +115,7 @@ Key 失效                          → { ok: false, code: "auth", message }
 # 用 DSH 的凭据命令写入，或直接编辑 ~/.dsh/.credentials.yaml
 ```
 
-解析顺序是**逐个 ref、先凭据库后启动环境**：宿主对 `OPENCODE_API_KEY`、`OPENCODE_GO_API_KEY`
+手工方式写入时的凭据名与解析顺序如下——解析顺序是**逐个 ref、先凭据库后启动环境**：宿主对 `OPENCODE_API_KEY`、`OPENCODE_GO_API_KEY`
 依次先问 `ctx.get('credentials').resolve(ref)`，都取不到再问 `ctx.get('launchEnvironment').get(ref)`。
 所以不想动 `.credentials.yaml` 的话，在启动 DSH 之前 `export OPENCODE_API_KEY=...`（或旧名）同样有效
 （桌面版从 Dock 启动时拿不到 shell 的 export，这种情况还是写凭据库）。

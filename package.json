@@ -1,7 +1,7 @@
 {
   "name": "dsh-opencode-go-usage",
-  "version": "0.1.2",
-  "description": "DeepSeek Harness plugin: OpenCode Go quota readout above the composer (rolling / weekly / monthly windows with reset countdowns)",
+  "version": "0.1.3",
+  "description": "DeepSeek Harness plugin: OpenCode Go quota readout above the composer plus a settings page that stores the account API key",
   "type": "module",
   "main": "./lib/index.js",
   "exports": {
