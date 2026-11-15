@@ -1,0 +1,12 @@
+# Bundle patch for `dsh plugin add`: one entry, the host half.
+#
+# The plugin's `main` is `lib/index.js` (route + upstream read); the browser
+# half ships through `package.json`'s `dsh.client.platform` + `exports["./client"]`
+# and is discovered by `client-modules`, so it needs no line here.
+#
+# Installing by hand from a checkout instead? Point the profile patch at
+# './local-plugins/opencode-go-usage/lib/index.js' and skip `dsh plugin add` —
+# registering both would insert this id twice.
+- insert:
+    - id: opencode-go-usage
+      name: dsh-opencode-go-usage

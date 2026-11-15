@@ -113,16 +113,27 @@ Key 失效                          → { ok: false, code: "auth", message }
 本插件只读上面两个凭据名，不读写你的 OpenCode 配置文件。多账号场景可以在路由上带
 `?ref=DSH_OPENCODE_GO_ACCOUNT_xxx` 指定槽位（白名单校验，读不到会回退到默认名）。
 
-### 2. 放进 profile 的本地插件目录
+### 2. 装进 profile
+
+推荐直接用 bundle manifest：
+
+```sh
+dsh plugin add github:daydream-wjh/dsh-opencode-go-usage
+```
+
+仓库根的 `cordis.patch.yml` 会插入一行宿主入口，客户端半边通过 `package.json` 的
+`dsh.client.platform: "web"` + `exports["./client"]` 被 `client-modules` 发现并作为浏览器
+bundle 下发。装完刷新页面即可，不需要手工改 patch 层。
+
+<details>
+<summary>不想走 pnpm 安装：手工放进 local-plugins（与上面二选一）</summary>
 
 ```sh
 git clone https://github.com/daydream-wjh/dsh-opencode-go-usage.git \
   ~/.dsh/profiles/desktop/local-plugins/opencode-go-usage
 ```
 
-### 3. 在 patch 层登记宿主入口
-
-编辑 `~/.dsh/profiles/desktop/cordis.patch.yml`，追加：
+然后在 `~/.dsh/profiles/desktop/cordis.patch.yml` 追加：
 
 ```yaml
 - insert:
@@ -130,9 +141,12 @@ git clone https://github.com/daydream-wjh/dsh-opencode-go-usage.git \
       name: './local-plugins/opencode-go-usage/lib/index.js'
 ```
 
-HMR 会自动重组，不用重启 DSH。客户端半边通过 `package.json` 的
-`dsh.client.platform: "web"` + `exports["./client"]` 被 `client-modules` 发现并作为
-浏览器 bundle 下发。
+两种方式都会插入同一个 id：`dsh plugin add` 之后再手工登记，会重复注册一条。
+
+</details>
+
+宿主半边改了 `lib/*.js` 要重启 DSH 才会进内存——宿主只 watch `cordis.patch.yml`、
+`package.json` 和凭据文件，不 watch `local-plugins/` 下的插件 JS。
 
 ### 装好之后
 
@@ -141,12 +155,13 @@ HMR 会自动重组，不用重启 DSH。客户端半边通过 `package.json` �
 ![装好后的收起状态](docs/before-install.png)
 
 如果那里只有一句灰色「OpenCode Go 限额 · 未找到 OpenCode Go 的 API Key（已尝试
-OPENCODE_API_KEY / OPENCODE_GO_API_KEY）」，说明第 3 步已生效、只是第 1 步的 Key 还没写进去——
+OPENCODE_API_KEY / OPENCODE_GO_API_KEY）」，说明第 2 步已生效、只是第 1 步的 Key 还没写进去——
 这时点 `⟳` 也读不出来，回去把 Key 补上即可。
 
 ### 卸载
 
-删掉 patch 层里那一段即可；插件不做任何持久化写入（除 `localStorage` 里的展开状态）。
+`dsh plugin remove dsh-opencode-go-usage`；手工装的那条则删掉 patch 层里对应的一段。
+插件不做任何持久化写入（除 `localStorage` 里的展开状态）。
 
 ## 配置（可选）
 
